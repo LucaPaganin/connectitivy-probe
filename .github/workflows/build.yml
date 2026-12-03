@@ -30,25 +30,9 @@ jobs:
 
       - run: flutter --version
 
-      # Generates any missing platform boilerplate (gradle wrapper, launcher icons...).
-      # Existing files (manifest, Kotlin sources) are never overwritten.
+      # Regenerates gitignored boilerplate (gradlew, wrapper jar). Existing files are never overwritten.
       - name: Scaffold missing platform files
         run: flutter create --platforms=android --org com.lucapaganin --project-name connectivity_probe .
-
-      - name: Pin compileSdk 37 (required by permission_handler)
-        run: sed -i 's/compileSdk = flutter.compileSdkVersion/compileSdk = 37/' android/app/build.gradle.kts
-
-      - name: Commit generated scaffold (one-off)
-        if: github.event_name == 'push'
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add android
-          [ -f .metadata ] && git add .metadata
-          if ! git diff --cached --quiet; then
-            git commit -m "chore: add generated Android scaffold [skip ci]"
-            git push
-          fi
 
       - run: flutter pub get
       - run: flutter analyze --no-fatal-infos
