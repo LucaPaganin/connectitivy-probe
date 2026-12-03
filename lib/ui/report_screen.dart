@@ -9,9 +9,10 @@ import 'package:share_plus/share_plus.dart';
 import '../data/models.dart';
 import '../data/probe_repository.dart';
 import 'format.dart';
-import 'rtt_chart.dart';
+import 'theme.dart';
+import 'trace_chart.dart';
 
-const _styleUrl = 'https://tiles.openfreemap.org/styles/liberty';
+const _styleUrl = 'https://tiles.openfreemap.org/styles/fiord';
 
 class ReportScreen extends StatefulWidget {
   final ProbeRepository repo;
@@ -47,11 +48,11 @@ class _ReportScreenState extends State<ReportScreen> {
 
   Future<void> _export() async {
     final dir = await getTemporaryDirectory();
-    final f = File('${dir.path}/connectivity_session_${widget.sessionId}.csv');
+    final f = File('${dir.path}/viaggio_${widget.sessionId}.csv');
     await f.writeAsString(samplesToCsv(widget.sessionId, _samples));
     await SharePlus.instance.share(ShareParams(
       files: [XFile(f.path, mimeType: 'text/csv')],
-      subject: 'Connectivity Probe – sessione ${widget.sessionId}',
+      subject: 'Viaggio del ${fmtDateTime(_session?.startedAt ?? _samples.first.ts)}',
     ));
   }
 
@@ -72,6 +73,17 @@ class _ReportScreenState extends State<ReportScreen> {
           }
       ],
     });
+    // dark casing under the coloured line, so it reads on any tile
+    await map.addLineLayer(
+      'track',
+      'track-casing',
+      const LineLayerProperties(
+        lineColor: '#0F1A2B',
+        lineWidth: 9,
+        lineCap: 'round',
+        lineJoin: 'round',
+      ),
+    );
     await map.addLineLayer(
       'track',
       'track-line',
@@ -101,18 +113,18 @@ class _ReportScreenState extends State<ReportScreen> {
     await map.addCircleLayer(
       'spots',
       'spots-circle',
-      const CircleLayerProperties(
-        circleRadius: 7,
-        circleColor: '#111111',
-        circleStrokeColor: '#FFFFFF',
-        circleStrokeWidth: 2,
+      CircleLayerProperties(
+        circleRadius: 8,
+        circleColor: '#0F1A2B',
+        circleStrokeColor: _hex(P.corallo),
+        circleStrokeWidth: 3,
       ),
     );
 
     final bounds = _bounds();
     if (bounds != null) {
       await map.moveCamera(CameraUpdate.newLatLngBounds(bounds,
-          left: 40, top: 40, right: 40, bottom: 40));
+          left: 36, top: 36, right: 36, bottom: 36));
     }
   }
 
@@ -127,7 +139,6 @@ class _ReportScreenState extends State<ReportScreen> {
       minLon = math.min(minLon, p.lon!);
       maxLon = math.max(maxLon, p.lon!);
     }
-    // avoid a degenerate box
     const eps = 0.002;
     return LatLngBounds(
       southwest: LatLng(minLat - eps, minLon - eps),
@@ -135,33 +146,32 @@ class _ReportScreenState extends State<ReportScreen> {
     );
   }
 
-  static String _hex(Color c) {
-    final argb = c.toARGB32();
-    return '#${(argb & 0xFFFFFF).toRadixString(16).padLeft(6, '0')}';
-  }
+  static String _hex(Color c) =>
+      '#${(c.toARGB32() & 0xFFFFFF).toRadixString(16).padLeft(6, '0')}';
 
   void _focus(BlackSpot b) {
     if (b.lat == null) return;
-    _map?.animateCamera(CameraUpdate.newLatLngZoom(LatLng(b.lat!, b.lon!), 14));
+    _map?.animateCamera(CameraUpdate.newLatLngZoom(LatLng(b.lat!, b.lon!), 14.5),
+        duration: const Duration(milliseconds: 700));
   }
 
   // ---- UI ------------------------------------------------------------------
 
   @override
   Widget build(BuildContext context) {
-    if (_loading) {
-      return const Scaffold(body: Center(child: CircularProgressIndicator()));
-    }
+    if (_loading) return const Scaffold();
+    final t = Theme.of(context).textTheme;
     final s = _session;
     final stats = SessionStats.of(_samples);
     final spots = findBlackSpots(_samples);
-    final hasTrack = _samples.any((x) => x.hasLocation);
-    final end = s?.endedAt ?? stats.lastTs ?? 0;
+    final located = _samples.where((x) => x.hasLocation);
     final start = s?.startedAt ?? stats.firstTs ?? 0;
+    final end = s?.endedAt ?? stats.lastTs ?? start;
+    final muted = t.bodyMedium!.copyWith(color: P.nebbia);
 
     return Scaffold(
       appBar: AppBar(
-        title: Text(s == null ? 'Report' : fmtDateTime(s.startedAt)),
+        title: Text(fmtDay(start)),
         actions: [
           IconButton(
             tooltip: 'Esporta CSV',
@@ -173,58 +183,61 @@ class _ReportScreenState extends State<ReportScreen> {
       body: Column(
         children: [
           SizedBox(
-            height: MediaQuery.of(context).size.height * 0.4,
-            child: hasTrack
-                ? MapLibreMap(
+            height: MediaQuery.of(context).size.height * 0.38,
+            child: located.isEmpty
+                ? Center(child: Text('Nessuna posizione GPS in questo viaggio', style: muted))
+                : MapLibreMap(
                     styleString: _styleUrl,
                     initialCameraPosition: CameraPosition(
-                      target: LatLng(
-                        _samples.firstWhere((x) => x.hasLocation).lat!,
-                        _samples.firstWhere((x) => x.hasLocation).lon!,
-                      ),
+                      target: LatLng(located.first.lat!, located.first.lon!),
                       zoom: 10,
                     ),
                     onMapCreated: (c) => _map = c,
                     onStyleLoadedCallback: _onStyleLoaded,
-                  )
-                : const Center(child: Text('Nessuna posizione GPS registrata')),
+                  ),
           ),
           Expanded(
             child: ListView(
-              padding: const EdgeInsets.all(16),
+              padding: const EdgeInsets.fromLTRB(24, 24, 24, 40),
               children: [
-                _QualityBar(stats: stats),
-                const SizedBox(height: 12),
-                Wrap(spacing: 8, runSpacing: 8, children: [
-                  _chip('Durata', fmtDuration(Duration(milliseconds: end - start))),
-                  _chip('Campioni', '${stats.total}'),
-                  _chip('Fallite', '${stats.failed} (${fmtPct(stats.failRate)})'),
-                  _chip('RTT mediano', fmtMs(stats.medianRtt)),
-                  _chip('RTT p90', fmtMs(stats.p90Rtt)),
-                  for (final e in stats.byNetType.entries)
-                    _chip(e.key, fmtPct(stats.total == 0 ? 0 : e.value / stats.total)),
+                Text('Dalle ${fmtHm(start)} alle ${fmtHm(end)}', style: t.headlineSmall),
+                Text(fmtDuration(Duration(milliseconds: end - start)), style: muted),
+                const SizedBox(height: 18),
+                TripStrip(samples: _samples, height: 12),
+                const SizedBox(height: 10),
+                _QualityLegend(stats: stats),
+                const SizedBox(height: 28),
+                Row(children: [
+                  _Figure(value: fmtMs(stats.medianRtt), label: 'risposta tipica'),
+                  _Figure(value: fmtMs(stats.p90Rtt), label: 'nei momenti lenti'),
                 ]),
                 const SizedBox(height: 16),
-                RttChart(samples: _samples),
-                const SizedBox(height: 16),
-                Text('Punti neri (≥ $blackSpotMinFailures sonde fallite di fila)',
-                    style: Theme.of(context).textTheme.titleMedium),
-                if (spots.isEmpty)
-                  const Padding(
-                    padding: EdgeInsets.symmetric(vertical: 8),
-                    child: Text('Nessuno 🎉'),
+                Row(children: [
+                  _Figure(
+                    value: fmtPct(stats.failRate),
+                    label: 'controlli senza risposta',
+                    color: stats.failed > 0 ? P.corallo : null,
                   ),
-                for (final b in spots)
-                  ListTile(
-                    dense: true,
-                    leading: const Icon(Icons.signal_cellular_connected_no_internet_0_bar),
-                    title: Text('${fmtTime(b.startTs)} · ${fmtDuration(b.duration)}'
-                        ' · ${b.failures} sonde'),
-                    subtitle: Text(b.lat == null
-                        ? 'Posizione sconosciuta'
-                        : '${b.lat!.toStringAsFixed(4)}, ${b.lon!.toStringAsFixed(4)}'),
-                    onTap: b.lat == null ? null : () => _focus(b),
-                  ),
+                  _Figure(value: '${stats.total}', label: 'controlli in tutto'),
+                ]),
+                const SizedBox(height: 32),
+                Text('Andamento', style: t.titleLarge),
+                const SizedBox(height: 12),
+                TraceChart(samples: _samples, height: 220),
+                const SizedBox(height: 14),
+                _NetShare(stats: stats),
+                const SizedBox(height: 32),
+                Text('Punti neri', style: t.titleLarge),
+                const SizedBox(height: 4),
+                Text(
+                  spots.isEmpty
+                      ? 'Mai rimasto senza rete per più di $blackSpotMinFailures controlli di fila.'
+                      : 'Tratti con almeno $blackSpotMinFailures controlli di fila senza risposta. '
+                          'Tocca per vederli sulla mappa.',
+                  style: muted,
+                ),
+                const SizedBox(height: 8),
+                for (final b in spots) _SpotRow(spot: b, onTap: () => _focus(b)),
               ],
             ),
           ),
@@ -232,42 +245,108 @@ class _ReportScreenState extends State<ReportScreen> {
       ),
     );
   }
-
-  Widget _chip(String k, String v) => Chip(label: Text('$k: $v'));
 }
 
-/// Horizontal stacked bar with the share of each quality class.
-class _QualityBar extends StatelessWidget {
+class _SpotRow extends StatelessWidget {
+  final BlackSpot spot;
+  final VoidCallback onTap;
+  const _SpotRow({required this.spot, required this.onTap});
+
+  @override
+  Widget build(BuildContext context) {
+    final t = Theme.of(context).textTheme;
+    final located = spot.lat != null;
+    return InkWell(
+      onTap: located ? onTap : null,
+      borderRadius: BorderRadius.circular(12),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 12),
+        child: Row(children: [
+          Container(
+            width: 14,
+            height: 14,
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              color: P.galleria,
+              border: Border.all(color: P.corallo, width: 3),
+            ),
+          ),
+          const SizedBox(width: 16),
+          Text(fmtHm(spot.startTs), style: t.titleMedium),
+          const SizedBox(width: 16),
+          Expanded(
+            child: Text(
+              'senza rete per ${fmtDuration(spot.duration + const Duration(seconds: 5))}',
+              style: t.bodyMedium!.copyWith(color: P.nebbia),
+            ),
+          ),
+          if (located) const Icon(Icons.place_outlined, color: P.nebbia, size: 20),
+        ]),
+      ),
+    );
+  }
+}
+
+class _QualityLegend extends StatelessWidget {
   final SessionStats stats;
-  const _QualityBar({required this.stats});
+  const _QualityLegend({required this.stats});
 
   @override
   Widget build(BuildContext context) {
     if (stats.total == 0) return const SizedBox.shrink();
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        ClipRRect(
-          borderRadius: BorderRadius.circular(4),
-          child: SizedBox(
-            height: 14,
-            child: Row(children: [
-              for (final q in Quality.values)
-                if (stats.byQuality[q]! > 0)
-                  Expanded(
-                    flex: stats.byQuality[q]!,
-                    child: Container(color: qualityColors[q]),
-                  ),
-            ]),
-          ),
-        ),
-        const SizedBox(height: 4),
-        Wrap(spacing: 12, children: [
-          for (final q in Quality.values)
+    final style = Theme.of(context).textTheme.labelMedium!.copyWith(color: P.nebbia);
+    return Wrap(spacing: 16, runSpacing: 6, children: [
+      for (final q in Quality.values)
+        if (stats.byQuality[q]! > 0)
+          Row(mainAxisSize: MainAxisSize.min, children: [
+            Container(
+              width: 10,
+              height: 10,
+              decoration:
+                  BoxDecoration(color: qualityColors[q], borderRadius: BorderRadius.circular(3)),
+            ),
+            const SizedBox(width: 6),
             Text('${qualityLabels[q]} ${fmtPct(stats.byQuality[q]! / stats.total)}',
-                style: Theme.of(context).textTheme.labelSmall),
+                style: style),
+          ]),
+    ]);
+  }
+}
+
+class _NetShare extends StatelessWidget {
+  final SessionStats stats;
+  const _NetShare({required this.stats});
+
+  @override
+  Widget build(BuildContext context) {
+    if (stats.total == 0) return const SizedBox.shrink();
+    final style = Theme.of(context).textTheme.labelMedium!.copyWith(color: P.nebbia);
+    final entries = stats.byNetType.entries.toList()..sort((a, b) => b.value - a.value);
+    return Wrap(spacing: 16, runSpacing: 6, children: [
+      for (final e in entries)
+        Row(mainAxisSize: MainAxisSize.min, children: [
+          Container(width: 14, height: 6, color: netTypeColor(e.key)),
+          const SizedBox(width: 6),
+          Text('${netTypeLabel(e.key)} ${fmtPct(e.value / stats.total)}', style: style),
         ]),
-      ],
+    ]);
+  }
+}
+
+class _Figure extends StatelessWidget {
+  final String value;
+  final String label;
+  final Color? color;
+  const _Figure({required this.value, required this.label, this.color});
+
+  @override
+  Widget build(BuildContext context) {
+    final t = Theme.of(context).textTheme;
+    return Expanded(
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Text(value, style: t.headlineSmall!.copyWith(color: color)),
+        Text(label, style: t.labelMedium!.copyWith(color: P.nebbia)),
+      ]),
     );
   }
 }

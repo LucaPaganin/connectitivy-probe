@@ -6,7 +6,8 @@ import '../data/models.dart';
 import '../data/probe_repository.dart';
 import 'format.dart';
 import 'report_screen.dart';
-import 'rtt_chart.dart';
+import 'theme.dart';
+import 'trace_chart.dart';
 
 class LiveScreen extends StatefulWidget {
   final ProbeRepository repo;
@@ -18,137 +19,204 @@ class LiveScreen extends StatefulWidget {
 }
 
 class _LiveScreenState extends State<LiveScreen> {
-  Timer? _timer;
+  Timer? _poller;
+  Timer? _clock;
   List<Sample> _samples = const [];
-  int _now = DateTime.now().millisecondsSinceEpoch;
+  int? _startedAt;
   bool _ended = false;
+  bool _stopping = false;
 
   @override
   void initState() {
     super.initState();
     _poll();
-    _timer = Timer.periodic(const Duration(seconds: 2), (_) => _poll());
+    _poller = Timer.periodic(const Duration(seconds: 1), (_) => _poll());
+    _clock = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (mounted) setState(() {});
+    });
   }
 
   @override
   void dispose() {
-    _timer?.cancel();
+    _poller?.cancel();
+    _clock?.cancel();
     super.dispose();
   }
 
   Future<void> _poll() async {
+    final session = _startedAt == null ? await widget.repo.session(widget.sessionId) : null;
     final samples = await widget.repo.samples(widget.sessionId);
     final running = await widget.repo.runningSessionId();
     if (!mounted) return;
-    setState(() {
-      _samples = samples;
-      _now = DateTime.now().millisecondsSinceEpoch;
-    });
-    // Stopped from the notification or auto-stop: go to the report.
-    // Small grace period right after start, before the service registers the session.
-    if (running != widget.sessionId && !_ended && samples.isNotEmpty) {
-      _ended = true;
-      _timer?.cancel();
-      _toReport();
+    if (samples.length != _samples.length || session != null) {
+      setState(() {
+        _samples = samples;
+        _startedAt ??= session?.startedAt;
+      });
     }
+    // Stopped from the notification or by the 3 h limit: show the report.
+    if (running != widget.sessionId && !_ended && samples.isNotEmpty) _toReport();
   }
 
   void _toReport() {
-    Navigator.of(context).pushReplacement(MaterialPageRoute(
-        builder: (_) => ReportScreen(repo: widget.repo, sessionId: widget.sessionId)));
+    _ended = true;
+    _poller?.cancel();
+    Navigator.of(context).pushReplacement(
+        appRoute(ReportScreen(repo: widget.repo, sessionId: widget.sessionId)));
   }
 
   Future<void> _stop() async {
+    setState(() => _stopping = true);
     _ended = true;
-    _timer?.cancel();
+    _poller?.cancel();
     await widget.repo.stop();
     await Future<void>.delayed(const Duration(milliseconds: 400));
-    if (mounted) _toReport();
+    if (mounted) {
+      Navigator.of(context).pushReplacement(
+          appRoute(ReportScreen(repo: widget.repo, sessionId: widget.sessionId)));
+    }
   }
 
   @override
   Widget build(BuildContext context) {
+    final t = Theme.of(context).textTheme;
+    final now = DateTime.now().millisecondsSinceEpoch;
     final last = _samples.isEmpty ? null : _samples.last;
     final stats = SessionStats.of(_samples);
-    final started = _samples.isEmpty ? _now : _samples.first.ts;
+    final elapsed = Duration(milliseconds: now - (_startedAt ?? now));
+
     return Scaffold(
-      appBar: AppBar(title: const Text('Misura in corso')),
-      floatingActionButton: FloatingActionButton.extended(
-        onPressed: _stop,
-        icon: const Icon(Icons.stop),
-        label: const Text('Stop'),
-        backgroundColor: Theme.of(context).colorScheme.errorContainer,
-      ),
-      body: ListView(
-        padding: const EdgeInsets.fromLTRB(16, 8, 16, 96),
-        children: [
-          _CurrentCard(last: last),
-          const SizedBox(height: 16),
-          RttChart(samples: _samples, endTs: _now),
-          const SizedBox(height: 16),
-          Wrap(spacing: 8, runSpacing: 8, children: [
-            _chip('Durata', fmtDuration(Duration(milliseconds: _now - started))),
-            _chip('Campioni', '${stats.total}'),
-            _chip('Fallite', '${stats.failed} (${fmtPct(stats.failRate)})'),
-            _chip('RTT mediano', fmtMs(stats.medianRtt)),
-            _chip('Punti neri', '${stats.blackSpots}'),
-          ]),
+      appBar: AppBar(
+        title: const Text('In viaggio'),
+        actions: [
+          Padding(
+            padding: const EdgeInsets.only(right: 20),
+            child: Center(
+              child: Text(fmtClock(elapsed),
+                  style: t.titleMedium!.copyWith(color: P.nebbia)),
+            ),
+          ),
         ],
       ),
-    );
-  }
-
-  Widget _chip(String k, String v) => Chip(label: Text('$k: $v'));
-}
-
-class _CurrentCard extends StatelessWidget {
-  final Sample? last;
-  const _CurrentCard({required this.last});
-
-  @override
-  Widget build(BuildContext context) {
-    final s = last;
-    final t = Theme.of(context).textTheme;
-    if (s == null) {
-      return const Card(
-          child: Padding(
-              padding: EdgeInsets.all(20), child: Text('In attesa del primo campione…')));
-    }
-    final color = qualityColors[s.quality]!;
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Row(
+      body: SafeArea(
+        top: false,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Container(
-              width: 16,
-              height: 64,
-              decoration:
-                  BoxDecoration(color: color, borderRadius: BorderRadius.circular(4)),
-            ),
-            const SizedBox(width: 16),
             Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
+              child: ListView(
+                padding: const EdgeInsets.fromLTRB(24, 8, 24, 24),
                 children: [
-                  Text(s.ok ? '${s.rttMs} ms' : 'Nessuna risposta', style: t.headlineMedium),
-                  Text('${s.netType}'
-                      '${s.rsrp != null ? ' · RSRP ${s.rsrp} dBm' : ''}'
-                      ' · ${qualityLabels[s.quality]}'),
-                  Text(
-                    s.hasLocation
-                        ? 'GPS ${s.lat!.toStringAsFixed(4)}, ${s.lon!.toStringAsFixed(4)}'
-                            '${s.acc != null ? ' (±${s.acc!.toStringAsFixed(0)} m)' : ''}'
-                        : 'GPS: nessun fix',
-                    style: t.bodySmall,
-                  ),
-                  Text('Ultimo campione ${fmtTime(s.ts)}', style: t.bodySmall),
+                  _Reading(last: last),
+                  const SizedBox(height: 28),
+                  TraceChart(samples: _samples, live: true, height: 250),
+                  const SizedBox(height: 28),
+                  Row(children: [
+                    _Figure(value: '${stats.total}', label: 'controlli'),
+                    _Figure(
+                      value: fmtPct(stats.failRate),
+                      label: 'senza risposta',
+                      color: stats.failed > 0 ? P.corallo : null,
+                    ),
+                    _Figure(
+                      value: '${stats.blackSpots}',
+                      label: stats.blackSpots == 1 ? 'punto nero' : 'punti neri',
+                    ),
+                  ]),
                 ],
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(24, 8, 24, 20),
+              child: FilledButton.icon(
+                style: FilledButton.styleFrom(
+                  backgroundColor: P.vagoneAlto,
+                  foregroundColor: P.corallo,
+                ),
+                onPressed: _stopping ? null : _stop,
+                icon: const Icon(Icons.stop_rounded, size: 28),
+                label: const Text('Ferma e vedi il report'),
               ),
             ),
           ],
         ),
       ),
+    );
+  }
+}
+
+/// The big current reading: RTT tweens to each new value, colour follows quality.
+class _Reading extends StatelessWidget {
+  final Sample? last;
+  const _Reading({required this.last});
+
+  @override
+  Widget build(BuildContext context) {
+    final t = Theme.of(context).textTheme;
+    final s = last;
+    final reduce = MediaQuery.of(context).disableAnimations;
+    final dur = reduce ? Duration.zero : const Duration(milliseconds: 700);
+    final color = s == null ? P.nebbia : qualityColors[s.quality]!;
+    final facts = <String>[
+      if (s != null) netTypeLabel(s.netType),
+      if (s?.rsrp != null) 'segnale ${s!.rsrp} dBm',
+      if (s != null) s.hasLocation ? 'GPS ±${s.acc?.round() ?? '?'} m' : 'GPS in attesa',
+    ];
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        TweenAnimationBuilder<Color?>(
+          tween: ColorTween(end: color),
+          duration: dur,
+          builder: (context, c, _) => Row(
+            crossAxisAlignment: CrossAxisAlignment.baseline,
+            textBaseline: TextBaseline.alphabetic,
+            children: [
+              if (s == null)
+                Text('–', style: t.displayLarge!.copyWith(color: c))
+              else if (!s.ok)
+                Text('—', style: t.displayLarge!.copyWith(color: c))
+              else
+                TweenAnimationBuilder<double>(
+                  tween: Tween(end: s.rttMs!.toDouble()),
+                  duration: dur,
+                  curve: Curves.easeOutCubic,
+                  builder: (context, v, _) => Text('${v.round()}',
+                      style: t.displayLarge!.copyWith(color: c)),
+                ),
+              const SizedBox(width: 10),
+              Text(
+                s == null ? '' : (s.ok ? 'ms' : 'nessuna risposta'),
+                style: t.headlineSmall!.copyWith(color: c),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 8),
+        Text(
+          s == null ? 'Primo controllo in corso' : facts.join('   '),
+          style: t.bodyMedium!.copyWith(color: P.nebbia),
+        ),
+      ],
+    );
+  }
+}
+
+class _Figure extends StatelessWidget {
+  final String value;
+  final String label;
+  final Color? color;
+  const _Figure({required this.value, required this.label, this.color});
+
+  @override
+  Widget build(BuildContext context) {
+    final t = Theme.of(context).textTheme;
+    return Expanded(
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Text(value, style: t.headlineSmall!.copyWith(color: color)),
+        Text(label, style: t.labelMedium!.copyWith(color: P.nebbia)),
+      ]),
     );
   }
 }

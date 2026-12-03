@@ -46,7 +46,7 @@ CREATE INDEX idx_samples_session ON samples(session_id, ts);
 
 1. **Home / Storico** — pulsante Start/Stop, lista sessioni (data, durata, RTT mediano, % fallimenti, n° punti neri). Swipe per cancellare. Tap → report (o live se in corso).
 2. **Live** (sessione in corso) — grafico RTT nel tempo, fallimenti in rosso, banda colorata col tipo di rete; valori correnti (RTT, rete, RSRP, GPS); contatore fallimenti. **Niente mappa** (i tile non caricherebbero proprio dove manca rete).
-3. **Report** (sessione chiusa) — mappa **OpenFreeMap** (stile `liberty`, via `maplibre_gl` perché OpenFreeMap serve solo tile vettoriali) con traccia colorata per qualità; grafico; statistiche; elenco punti neri (tap → centra la mappa); **Esporta CSV** via share sheet.
+3. **Report** (sessione chiusa) — mappa **OpenFreeMap** (stile scuro `fiord`, via `maplibre_gl` perché OpenFreeMap serve solo tile vettoriali) con traccia colorata per qualità; grafico; statistiche; elenco punti neri (tap → centra la mappa); **Esporta CSV** via share sheet.
 
 ### Classificazione qualità (colori)
 
@@ -60,6 +60,13 @@ CREATE INDEX idx_samples_session ON samples(session_id, ts);
 ### Punto nero
 
 Sequenza di **≥ 3 sonde fallite consecutive** (≈ 15 s). Mostrato con ora inizio, durata, posizione del primo campione.
+
+## UI
+
+- Tema scuro unico, palette "linea costiera di notte": sfondo `#0F1A2B`, qualità buona/lenta/pessima = mare `#34D1B6` / ginestra `#F5C04A` / corallo `#FF6F5E`, assenza di rete = tunnel `#5A6B86`.
+- Font inclusi nell'APK (niente rete richiesta): Barlow Condensed per numeri e titoli, Barlow per il testo.
+- Grafico: curva monotona (Fritsch–Carlson) con gradiente verticale a stop netti sulle soglie (il colore *è* la qualità), scala √ fino a 1500 ms, sonde fallite come bande tratteggiate ("gallerie"), banda tipo-rete sotto. In live scorre in continuo (ticker a 60 fps) sugli ultimi 10 minuti.
+- Storico: ogni viaggio ha una striscia di qualità lungo tutta la durata.
 
 ## Build & distribuzione
 
